@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GoFlow Dashboard</title>
+  <style>
+    :root {
+      --bg: radial-gradient(circle at 10% 10%, #e8f7ff 0%, #eef2f9 35%, #f7f9fc 100%);
+      --card: #ffffff;
+      --ink: #17202a;
+      --muted: #6f7b8b;
+      --accent: #0f766e;
+      --danger: #b42318;
+      --border: #d9e2ec;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      min-height: 100vh;
+      padding: 24px;
+    }
+    h1 { margin: 0 0 18px; font-size: 30px; letter-spacing: -0.02em; }
+    h2 { margin: 0 0 10px; font-size: 20px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      box-shadow: 0 8px 30px rgba(17, 24, 39, 0.05);
+      animation: rise .25s ease;
+    }
+    @keyframes rise {
+      from { transform: translateY(6px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    input, select, textarea, button {
+      width: 100%;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      font-size: 14px;
+      font-family: inherit;
+    }
+    textarea { min-height: 96px; resize: vertical; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.secondary { background: #3f5e79; }
+    .row { display: grid; gap: 8px; margin-bottom: 10px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .list {
+      max-height: 260px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .item {
+      padding: 10px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      background: #fff;
+    }
+    .item:last-child { border-bottom: 0; }
+    .item:hover { background: #f4f9ff; }
+    .status-running { color: #1d4ed8; font-weight: 600; }
+    .status-success { color: #0f766e; font-weight: 600; }
+    .status-failed { color: var(--danger); font-weight: 600; }
+    .status-pending, .status-queued, .status-skipped { color: #475569; font-weight: 600; }
+    code {
+      font-family: "IBM Plex Mono", Menlo, monospace;
+      font-size: 12px;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <h1>GoFlow Dashboard</h1>
+  <div class="grid">
+    <section class="card">
+      <h2>1) Pipelines</h2>
+      <div class="row">
+        <input id="pipelineName" placeholder="Pipeline name" />
+        <button id="createPipelineBtn">Create pipeline</button>
+      </div>
+      <div class="row">
+        <button id="refreshPipelinesBtn" class="secondary">Refresh pipelines</button>
+        <select id="pipelineSelect"></select>
+      </div>
+      <div class="muted" id="pipelineInfo"></div>
+    </section>
+
+    <section class="card">
+      <h2>2) Add Task</h2>
+      <div class="row"><input id="taskName" placeholder="Task name" /></div>
+      <div class="row"><select id="taskType"><option value="shell">shell</option><option value="http">http</option></select></div>
+      <div class="row"><textarea id="taskPayload">{"cmd":"echo","args":["hello from goflow"]}</textarea></div>
+      <div class="row"><input id="taskDeps" placeholder="Deps UUIDs, comma-separated" /></div>
+      <div class="row"><input id="taskAttempts" value="3" type="number" min="1" placeholder="Max attempts" /></div>
+      <div class="row"><input id="taskTimeout" value="30" type="number" min="1" placeholder="Timeout seconds" /></div>
+      <div class="row"><button id="createTaskBtn">Create task</button></div>
+      <div class="muted">For `http` payload use: {"url":"https://...","method":"GET"}</div>
+    </section>
+
+    <section class="card">
+      <h2>3) Run + Tasks</h2>
+      <div class="row">
+        <button id="startRunBtn">Start run</button>
+        <button id="refreshRunsBtn" class="secondary">Refresh runs</button>
+      </div>
+      <div class="list" id="runsList"></div>
+      <div class="muted" id="runInfo"></div>
+    </section>
+
+    <section class="card">
+      <h2>4) Live Status + Logs</h2>
+      <div id="tasksTable"></div>
+      <h3>Logs</h3>
+      <div class="list" id="logsList"></div>
+    </section>
+  </div>
+
+  <script>
+    const state = {
+      pipelines: [],
+      selectedPipeline: null,
+      selectedRun: null,
+      eventSource: null,
+    };
+
+    const byId = (id) => document.getElementById(id);
+
+    async function api(path, options = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        ...options,
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || `HTTP ${res.status}`);
+      }
+      if (res.status === 204) return null;
+      return await res.json();
+    }
+
+    function setInfo(id, text, isError = false) {
+      const el = byId(id);
+      el.textContent = text;
+      el.style.color = isError ? '#b42318' : '#6f7b8b';
+    }
+
+    async function loadPipelines() {
+      const pipelines = await api('/pipelines');
+      state.pipelines = pipelines;
+      const select = byId('pipelineSelect');
+      select.innerHTML = '';
+      for (const p of pipelines) {
+        const option = document.createElement('option');
+        option.value = p.id;
+        option.textContent = `${p.name} (${p.id.slice(0, 8)})`;
+        select.appendChild(option);
+      }
+      if (!state.selectedPipeline && pipelines[0]) {
+        state.selectedPipeline = pipelines[0].id;
+      }
+      if (state.selectedPipeline) {
+        select.value = state.selectedPipeline;
+      }
+      setInfo('pipelineInfo', pipelines.length ? `Loaded ${pipelines.length} pipeline(s)` : 'No pipelines yet');
+      await loadRuns();
+    }
+
+    async function createPipeline() {
+      const name = byId('pipelineName').value.trim();
+      if (!name) return setInfo('pipelineInfo', 'Pipeline name is required', true);
+      await api('/pipelines', { method: 'POST', body: JSON.stringify({ name }) });
+      byId('pipelineName').value = '';
+      await loadPipelines();
+    }
+
+    async function createTask() {
+      const pipelineID = byId('pipelineSelect').value;
+      if (!pipelineID) return setInfo('pipelineInfo', 'Choose pipeline first', true);
+      const name = byId('taskName').value.trim();
+      const type = byId('taskType').value;
+      let payload;
+      try {
+        payload = JSON.parse(byId('taskPayload').value);
+      } catch (e) {
+        return setInfo('pipelineInfo', 'Payload must be valid JSON', true);
+      }
+      const depsRaw = byId('taskDeps').value.trim();
+      const deps = depsRaw ? depsRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+      const maxAttempts = Number(byId('taskAttempts').value || 1);
+      const timeoutSeconds = Number(byId('taskTimeout').value || 30);
+
+      await api(`/pipelines/${pipelineID}/tasks`, {
+        method: 'POST',
+        body: JSON.stringify({ name, type, payload, deps, max_attempts: maxAttempts, timeout_seconds: timeoutSeconds })
+      });
+      setInfo('pipelineInfo', 'Task created');
+      byId('taskName').value = '';
+      byId('taskDeps').value = '';
+    }
+
+    async function loadRuns() {
+      const pipelineID = byId('pipelineSelect').value;
+      if (!pipelineID) return;
+      state.selectedPipeline = pipelineID;
+      const runs = await api(`/pipelines/${pipelineID}/runs?limit=50`);
+      const list = byId('runsList');
+      list.innerHTML = '';
+      if (!runs.length) {
+        list.innerHTML = '<div class="item">No runs yet</div>';
+      }
+      runs.forEach(run => {
+        const item = document.createElement('div');
+        item.className = 'item';
+        item.innerHTML = `<div><strong>${run.id}</strong></div><div class="status-${run.status}">${run.status}</div>`;
+        item.onclick = () => watchRun(run.id);
+        list.appendChild(item);
+      });
+      setInfo('runInfo', runs.length ? `Loaded ${runs.length} run(s)` : '');
+    }
+
+    async function startRun() {
+      const pipelineID = byId('pipelineSelect').value;
+      if (!pipelineID) return setInfo('runInfo', 'Choose pipeline first', true);
+      const res = await api(`/pipelines/${pipelineID}/runs`, { method: 'POST' });
+      setInfo('runInfo', `Run started: ${res.run_id}`);
+      await loadRuns();
+      watchRun(res.run_id);
+    }
+
+    async function watchRun(runID) {
+      state.selectedRun = runID;
+      if (state.eventSource) {
+        state.eventSource.close();
+      }
+      const es = new EventSource(`/runs/${runID}/events`);
+      state.eventSource = es;
+
+      es.addEventListener('snapshot', (evt) => {
+        const data = JSON.parse(evt.data);
+        renderRun(data.run, data.tasks);
+      });
+
+      es.addEventListener('done', (evt) => {
+        const data = JSON.parse(evt.data);
+        setInfo('runInfo', `Run ${runID} finished: ${data.status}`);
+        loadRuns();
+      });
+
+      es.addEventListener('error', async () => {
+        es.close();
+        await renderRunOnce(runID);
+      });
+
+      await renderRunOnce(runID);
+    }
+
+    async function renderRunOnce(runID) {
+      const [run, tasks] = await Promise.all([
+        api(`/runs/${runID}`),
+        api(`/runs/${runID}/tasks`)
+      ]);
+      renderRun(run, tasks);
+    }
+
+    function renderRun(run, tasks) {
+      setInfo('runInfo', `Run ${run.id}: ${run.status}`);
+      const table = byId('tasksTable');
+      table.innerHTML = '';
+      tasks.forEach(t => {
+        const row = document.createElement('div');
+        row.className = 'item';
+        row.innerHTML = `<div><strong>${t.task_name}</strong> <span class="status-${t.status}">${t.status}</span></div>
+          <div class="muted">task_id=${t.task_id} attempts=${t.attempt}${t.last_error ? ` error=${t.last_error}` : ''}</div>`;
+        row.onclick = () => loadLogs(run.id, t.task_id);
+        table.appendChild(row);
+      });
+    }
+
+    async function loadLogs(runID, taskID) {
+      const logs = await api(`/runs/${runID}/tasks/${taskID}/logs?limit=300`);
+      const list = byId('logsList');
+      list.innerHTML = '';
+      logs.reverse().forEach(line => {
+        const item = document.createElement('div');
+        item.className = 'item';
+        item.innerHTML = `<code>[${new Date(line.ts).toLocaleTimeString()}] ${line.line}</code>`;
+        list.appendChild(item);
+      });
+      if (!logs.length) {
+        list.innerHTML = '<div class="item">No logs yet</div>';
+      }
+    }
+
+    byId('createPipelineBtn').onclick = () => createPipeline().catch(e => setInfo('pipelineInfo', e.message, true));
+    byId('refreshPipelinesBtn').onclick = () => loadPipelines().catch(e => setInfo('pipelineInfo', e.message, true));
+    byId('pipelineSelect').onchange = () => {
+      state.selectedPipeline = byId('pipelineSelect').value;
+      loadRuns().catch(e => setInfo('runInfo', e.message, true));
+    };
+    byId('createTaskBtn').onclick = () => createTask().catch(e => setInfo('pipelineInfo', e.message, true));
+    byId('startRunBtn').onclick = () => startRun().catch(e => setInfo('runInfo', e.message, true));
+    byId('refreshRunsBtn').onclick = () => loadRuns().catch(e => setInfo('runInfo', e.message, true));
+
+    loadPipelines().catch(e => setInfo('pipelineInfo', e.message, true));
+  </script>
+</body>
+</html>

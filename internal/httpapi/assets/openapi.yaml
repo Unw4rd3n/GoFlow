@@ -1,0 +1,199 @@
+openapi: 3.0.3
+info:
+  title: GoFlow API
+  version: 1.0.0
+  description: Mini DAG task orchestrator API.
+servers:
+  - url: /
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: OK
+  /pipelines:
+    post:
+      summary: Create pipeline
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        '201':
+          description: Created
+    get:
+      summary: List pipelines
+      responses:
+        '200':
+          description: OK
+  /pipelines/{pipelineID}:
+    get:
+      summary: Get pipeline
+      parameters:
+        - in: path
+          name: pipelineID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+        '404':
+          description: Not found
+    delete:
+      summary: Delete pipeline
+      parameters:
+        - in: path
+          name: pipelineID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /pipelines/{pipelineID}/tasks:
+    post:
+      summary: Create task in pipeline
+      parameters:
+        - in: path
+          name: pipelineID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, type, payload]
+              properties:
+                name:
+                  type: string
+                type:
+                  type: string
+                  enum: [http, shell]
+                payload:
+                  type: object
+                  additionalProperties: true
+                deps:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                max_attempts:
+                  type: integer
+                timeout_seconds:
+                  type: integer
+      responses:
+        '201':
+          description: Created
+    get:
+      summary: List tasks by pipeline
+      parameters:
+        - in: path
+          name: pipelineID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+  /pipelines/{pipelineID}/runs:
+    post:
+      summary: Start pipeline run
+      parameters:
+        - in: path
+          name: pipelineID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '201':
+          description: Run started
+    get:
+      summary: List runs by pipeline
+      parameters:
+        - in: path
+          name: pipelineID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+  /runs/{runID}:
+    get:
+      summary: Get run status
+      parameters:
+        - in: path
+          name: runID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+  /runs/{runID}/tasks:
+    get:
+      summary: List run tasks
+      parameters:
+        - in: path
+          name: runID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+  /runs/{runID}/tasks/{taskID}/logs:
+    get:
+      summary: List run task logs
+      parameters:
+        - in: path
+          name: runID
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: path
+          name: taskID
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: OK
+  /runs/{runID}/events:
+    get:
+      summary: Stream run updates via SSE
+      parameters:
+        - in: path
+          name: runID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: text/event-stream
